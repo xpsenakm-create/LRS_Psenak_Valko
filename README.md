@@ -209,4 +209,4 @@ aligned with `map`), velocity 0 and bias 0 with wide uncertainty. The truth topi
 | `tools/a2_live.py` | live dashboard during the run: map, error with ±3σ, GPS d² vs. gate, sensor ON/OFF, mission state, events (view only, publishes nothing) |
 | `tools/a2_video.py`, `tools/a2_report.py` | mp4 of a flight from its bag (map, errors, sensor ON/OFF, events), results table into the docs |
 | `run_assignment2.sh` | starts everything at once; `--all` runs the whole assignment end to end |
-| `results/A2/` | recorded flights and the characterisation runs (plots, summaries, one video; bags and logs stay local, see `.gitignore`) |
+| `results/A2/` | recorded flights and the characterisation runs (plots, summaries). The seed 5 flight on the final code is complete with its bag; other bags, logs and videos stay local (see `.gitignore`). A video of any flight: `python3 tools/a2_video.py results/A2/flight_seed5/bag` |
