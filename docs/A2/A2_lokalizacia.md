@@ -30,8 +30,8 @@ a posiela do MAVROS rýchlosť. Skutočnú polohu (ground truth, červené čiar
 
 ![Tok dát](img/tok_dat.png)
 
-**ROS graf:** oba naše uzly bežia v jednom vlákne, takže sa nemusíme starať o súbežný prístup
-k dátam. `a2_scenario.py` iba hrá „učiteľa“: vypína senzory a posiela chybné GPS.
+**ROS graf:** každý náš uzol beží vo vlastnom procese a v jednom vlákne, takže sa nemusíme starať
+o súbežný prístup k dátam (viac v časti Vlákna a callback groups). `a2_scenario.py` iba hrá „učiteľa“: vypína senzory a posiela chybné GPS.
 
 ![ROS graf](img/ros_graf.png)
 
@@ -78,6 +78,18 @@ podľa gyra (po odčítaní biasu). Zároveň si pamätá, ako veľmi si je kaž
 **Prečo:** IMU chodí najčastejšie, takže je to prirodzený takt. Rýchlosť považujeme za
 konštantnú, lebo akcelerometer zadanie nedovoľuje použiť. Zmeny rýchlosti doženú merania.
 
+**Alternatíva:** predikcia na časovači (napr. 50 Hz). Časovač beží podľa hodín počítača, simulácia však beží pomalšie ako reálny čas, takže `dt` by nesedel so skutočne uplynutým časom. Pri predikcii na každej správe z IMU berieme `dt` z časových značiek a odhad má 100 Hz.
+
+**Výhody:**
+
+- `dt` je vždy presný (z časových značiek), odhad je k dispozícii 100× za sekundu.
+- Model je lineárny, matica F je jednoduchá a filter je rýchly.
+
+**Nevýhody:**
+
+- Model konštantnej rýchlosti nevie o zrýchlení. V rohoch a pri rozbehu odhad rýchlosti chvíľu mešká, kým ho nedoženú merania.
+- Rýchlosť opravuje hlavne VO. Pri výpadku VO sa rýchlosť mení iba pomaly cez GPS.
+
 ### Správy chodia v rôznom poradí
 
 **Čo:** každú správu použijeme hneď, ako príde. Filter si najprv dopočíta, kde dron bol v čase
@@ -85,6 +97,18 @@ správy, a potom ju použije. Ak príde správa trochu neskoro (do 50 ms), použ
 chyba je pár milimetrov. Staršie správy zahodíme.
 
 **Prečo:** zadanie nedovoľuje čakať, kým prídu všetky senzory naraz.
+
+**Alternatíva:** pamätať si históriu stavov a pri oneskorenej správe filter prepočítať od jej času. Je to presnejšie, ale zložitejšie a výpočtovo drahšie. V simulácii prichádzajú správy takmer v poradí, preto sme zvolili jednoduchšie riešenie.
+
+**Výhody:**
+
+- Žiadne čakanie, odhad nemá zbytočné oneskorenie.
+- Jednoduchý kód bez histórie stavov.
+
+**Nevýhody:**
+
+- Správa staršia ako 50 ms sa zahodí a nepoužije sa (počíta sa do štatistiky).
+- Správa oneskorená do 50 ms sa použije v čase stavu, nie vo svojom čase, čo spôsobí malú chybu.
 
 ### Čo berieme z ktorého senzora
 
@@ -104,6 +128,21 @@ porovnáva s vlastným odhadom otočeným o yaw. Vďaka tomu pomáha opravovať 
 nahromadí. Keď sme VO verili podľa správy, filter si myslel, že je presný na 6 cm, ale chyboval
 o 30 cm. S nižšou dôverou je chyba menšia a filter vie, ako veľmi sa môže mýliť.
 
+**Alternatíva:** rýchlosť z VO otočiť do mapy podľa odhadnutého yaw a použiť ju ako lineárne meranie (lineárny KF, v konfigurácii `vo.velocity_model: rotate`). Je to jednoduchšie, ale ignoruje neistotu yaw a VO potom vôbec nepomáha opravovať natočenie. V EKF sa meranie porovnáva s odhadom otočeným o yaw (Jacobian podľa yaw), takže chyba rýchlosti opravuje aj yaw.
+
+**Výhody:**
+
+- VO opravuje rýchlosť aj natočenie.
+- Drift polohy z VO sa nedostane do odhadu.
+- S nižšou dôverou k VO filter správne odhaduje svoju neistotu (chyba je v ±3σ).
+
+**Nevýhody:**
+
+- EKF linearizuje okolo odhadu yaw. Pri veľkej chybe yaw by linearizácia bola nepresná.
+- Bez polohy z VO sa pri výpadku GPS poloha počíta iba z rýchlosti, takže pomaly uteká.
+- Chyba VO nie je biely šum, ale pomaly sa mení. Zväčšené R je iba náhrada, filter preto nie je optimálny.
+- Hodnoty R pre VO sme nastavili ručne podľa offline testov.
+
 ### Bias gyra: zistíme ho ešte na zemi
 
 **Čo:** kým dron stojí na zemi, vieme, že sa neotáča. Všetko, čo gyro vtedy ukazuje, je teda
@@ -113,10 +152,29 @@ meranie sa vypne a ďalej bias drží natočenie z VO.
 **Prečo:** keby sme bias zisťovali iba z VO, prevzal by aj jej drift. Takto je bias presný
 (±0.0003 rad/s) a chyba natočenia klesla z 1.56° na 1.0°.
 
+**Výhody:**
+
+- Bias je známy ešte pred vzletom a nezávisí od driftu VO.
+- Ustáli sa do ~3 s.
+
+**Nevýhody:**
+
+- Funguje iba pred vzletom. Ak by sa bias počas letu menil, opravuje ho iba natočenie z VO, a tým do neho preniká aj jej drift.
+- Ak dron na zemi nestojí (napr. štart z pohybu), zarovnanie sa hneď vypne a bias sa zisťuje iba z VO.
+
 ### Začiatok filtra
 
 Filter čaká na prvé GPS a prvú VO. Poloha = prvé GPS, natočenie = prvé natočenie z VO
 (VO začína zarovnaná s mapou), rýchlosť a bias = 0. V kóde nie je žiadna pevná poloha.
+
+**Výhody:**
+
+- Žiadna pevná poloha ani natočenie v kóde, filter funguje z ľubovoľného miesta štartu.
+
+**Nevýhody:**
+
+- Predpokladáme, že VO začína zarovnaná s mapou. Ak by nebola, počiatočný yaw by bol zlý.
+- Poloha je z jedného GPS (chyba ~0.6 m). Misia preto štartuje až po ~8 s, keď si je filter istý.
 
 ### Ladenie bez simulátora
 
@@ -133,6 +191,14 @@ sekundy namiesto minút, tak sme vedeli porovnať nastavenia na 20 seedoch.
 
 Plné výsledky: `results/A2/offline/offline_20_seeds.txt`.
 
+**Výhody:**
+
+- Desiatky letov za minútu, nastavenia sme mohli porovnať na veľa seedoch.
+
+**Nevýhody:**
+
+- Offline model nemá dynamiku ArduPilota ani oneskorenia ROS. Výsledky sme preto overili letmi v simulácii.
+
 ### Chybné GPS (outlier)
 
 **Čo:** pri každom GPS sa filter spýta: „Aké veľké odchýlky očakávam?“ Ak je meranie ďaleko
@@ -143,6 +209,19 @@ po sebe, ďalšie sa prijme, aby filter nezostal zaseknutý.
 **Prečo:** zadanie nechce pevnú vzdialenosť. Po výpadku GPS si je filter menej istý a hranica sa
 sama rozšíri. Chybné GPS (aspoň 5 m vedľa) bolo vo všetkých letoch jasne odmietnuté.
 
+**Alternatíva:** pevná vzdialenosť (napr. 3 m). Je jednoduchá, ale nevie, že po výpadku je odhad menej istý. Vtedy by mohla zahodiť aj dobré GPS a filter by sa už nevrátil.
+
+**Výhody:**
+
+- Hranica sa prispôsobí neistote filtra.
+- Pravdepodobnosť zahodenia dobrého GPS je daná (1 z 1000).
+
+**Nevýhody:**
+
+- Približne 1 z 1000 dobrých GPS sa zahodí (pri seede 73 sa to stalo).
+- Malé chybné GPS pod hranicou (napr. 1 m vedľa) prejde a mierne posunie odhad.
+- Poistka po 5 zahodených: ak by GPS bolo naozaj zlé 6× po sebe, šieste sa prijme.
+
 ### Výpadky GPS a VO
 
 **Čo:** pri výpadku sa nič neresetuje. Filter počíta ďalej s tým, čo má, a je si menej istý.
@@ -151,6 +230,16 @@ návrate `GPS BACK after 15.2 s gap … no reset`.
 
 **Prečo:** po návrate GPS sa odhad neposunie naraz, ale postupne. V lete bolo prvé GPS po
 výpadku 1.4 m vedľa a odhad sa pohol iba o 0.1 m. Ďalšie merania ho dotiahli.
+
+**Výhody:**
+
+- Po návrate senzora odhad neskočí.
+- Filter nemusí poznať dĺžku výpadku, stačí kovariancia.
+
+**Nevýhody:**
+
+- Pri dlhom výpadku GPS poloha uteká bez obmedzenia, filter iba hlási väčšiu neistotu.
+- Filter sa nikdy sám neresetuje (iba pri skoku času späť). Ak by sa odhad pokazil, sám sa neobnoví.
 
 ### Dron letí podľa nášho odhadu
 
@@ -161,11 +250,28 @@ polohu. Bod pred dronom sa hýbe 0.5 m/s a plynulo sa rozbieha.
 **Prečo:** keby sme posielali polohu, ArduPilot by ju porovnával so **svojím** odhadom polohy.
 Takto o polohe rozhoduje iba náš filter.
 
+**Výhody:**
+
+- ArduPilot nepoužíva svoj odhad polohy, celý let je naozaj iba podľa nášho filtra.
+
+**Nevýhody:**
+
+- Chyba odhadu sa priamo prenesie do chyby polohy dronu, nič ju nekontroluje.
+- Regulátor je iba proporcionálny, v rohoch dron mierne zaostáva za bodom pred sebou.
+
 ### Natočenie v smere letu
 
 Na každej strane obdĺžnika sa dron pozerá dopredu. V rohu sa najprv otočí (kratšou cestou) a až
 potom letí ďalej. Za jedno kolo sa otočí o 360° a pri lete na západ prejde cez hranicu
 +180° / −180°. Tak sme overili, že filter si s touto hranicou poradí aj počas letu.
+
+**Výhody:**
+
+- Overí prechod cez ±180° počas letu a VO meria rýchlosť dopredu, ako na skutočnom drone.
+
+**Nevýhody:**
+
+- Let je dlhší (84 s namiesto 67 s), lebo dron sa v každom rohu najprv otočí.
 
 ### Keď je odhad horší, dron spomalí
 
@@ -176,6 +282,15 @@ nespomalí.
 **Prečo:** bez VO odhad skáče s každým GPS a dron by skákal s ním. Keď stojí, ArduPilot ho
 podrží na mieste a po návrate VO pokračuje.
 
+**Výhody:**
+
+- Dron neskáče za šumom GPS, keď je odhad horší.
+
+**Nevýhody:**
+
+- Prahy (0.2 m a 0.28 m) sú nastavené ručne pre túto simuláciu.
+- Pri dlhom výpadku VO dron iba stojí a čaká. Ak neistota narastie príliš, nasleduje abort.
+
 ### Vzlet, pristátie, bezpečnosť
 
 - **Štart misie:** keď si je filter polohou dosť istý (~8 s na zemi). Od tohto bodu sa počítajú
@@ -185,6 +300,51 @@ podrží na mieste a po návrate VO pokračuje.
 - **Abort (LAND):** keď neprichádza odhad, filter si je príliš neistý, dron vyletí mimo
   povolenú oblasť (6 m od štartu, 3.5 m výška), je ďaleko od cieľa alebo sa zavolá `abort`.
 - **Pilot má prednosť:** keď pilot prepne režim, uzol prestane posielať príkazy (ako v A1.3).
+
+**Nevýhoda:** povolená oblasť je počítaná z nášho odhadu. Ak by bol odhad zlý, aj kontrola oblasti by bola zlá. Poslednou poistkou ostáva ArduPilot a pilot.
+
+### Kontrola frame_id
+
+**Čo:** estimátor pri každej správe kontroluje `header.frame_id`: GPS musí byť v `map`, VO v `vo_odom` s `child_frame_id = base_link` (rýchlosť je v smere dronu) a IMU v `base_link`. Správa so zlým frame sa zahodí, započíta a zapíše do logu (najviac raz za 5 s). Výstup `/estimator/odometry` má `header.frame_id = map` a `child_frame_id = base_link`.
+
+**Prečo:** keby sme zmiešali súradnicové systémy (napr. polohu z `vo_odom` brali ako `map`), filter by počítal so zlými číslami a nikto by si to nevšimol.
+
+**Výhody:**
+
+- Chyba v nastavení senzorov sa ukáže hneď v logu.
+
+**Nevýhody:**
+
+- Mená frameov sú parametre (`frames.*`). Ak by sa v simulátore zmenili, treba zmeniť konfiguráciu.
+
+### Vlákna a callback groups
+
+**Čo:** estimátor a misia sú dva samostatné uzly, každý vo vlastnom procese s jednovláknovým `rclcpp::spin`. Nepoužívame `MultiThreadedExecutor` ani callback groups.
+
+**Prečo:** prezentácia odporúča mať estimátor a riadenie v oddelených callback groups, aby riadenie nezdržalo filter. U nás bežia v rôznych procesoch, takže sa navzájom nezdržia vôbec. Vo vnútri uzla stačí jedno vlákno a nepotrebujeme zámky na dáta filtra.
+
+**Výhody:**
+
+- Žiadny súbežný prístup k stavu filtra, žiadne zámky.
+- Riadenie nemôže zablokovať estimátor.
+
+**Nevýhody:**
+
+- Odhad ide k misii cez topic (malé oneskorenie a kopírovanie správy).
+- Ak by jeden callback estimátora trval dlho, zdrží ostatné callbacky aj kontrolu výpadkov v tom istom uzle.
+
+## Známe obmedzenia
+
+- **Drift natočenia z VO preniká do biasu.** Po vzlete bias opravuje iba natočenie z VO, ktoré uteká
+  (až 3° za minútu). Pri dlhšom lete by sa chyba biasu a natočenia pomaly zväčšovala.
+- **Konštantná rýchlosť bez akcelerometra.** Pri rýchlych zmenách pohybu odhad rýchlosti mešká.
+  Pri výpadku VO a rýchlom manévri by chyba polohy rástla rýchlejšie ako v našich letoch.
+- **Zarovnanie biasu iba pred vzletom.** Ak sa bias počas letu zmení, filter ho dobehne iba cez VO.
+- **Poistka po 5 zahodených GPS.** Ak by GPS bolo naozaj zlé 6× po sebe, šieste sa prijme a posunie odhad.
+- **Pri výpadku GPS poloha uteká.** Bez GPS nemá filter žiadne absolútne meranie polohy. Pri 15 s to
+  bolo do 0.35 m, pri dlhšom výpadku by chyba rástla ďalej.
+- **Ručne nastavené parametre.** Q, R pre VO a prahy spomalenia sú vyladené pre túto simuláciu, na
+  skutočnom drone by ich bolo treba nastaviť znova.
 
 ## Výsledky (simulácia)
 
@@ -242,4 +402,4 @@ odhad biasu, ktorý sa ustáli do 3 s ešte na zemi, neistota polohy a výška.
 ![Vnútro filtra seed 5](img/vysledok_filter.png)
 
 Počas letu to isté ukazuje **živý dashboard** (`tools/a2_live.py`). **Video letu** vyrobí
-`python3 tools/a2_video.py results/A2/<beh>/bag`.
+`python3 tools/a2_video.py results/A2/<beh>/bag` (video nie je v gite, pre odovzdaný let: `results/A2/flight_seed5/bag`).
