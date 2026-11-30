@@ -1,0 +1,14 @@
+Bag: /home/user/Desktop/LRS/Zadania/LRS_Psenak_Valko/results/A2/flight_seed73/bag
+  estimate frame/topic: /estimator/odometry, 8526 samples, 85.2 s
+  ROUTE -> DONE: 67.5 s (sim)
+  flight RMSE: xy 0.176 m, z 0.080 m, yaw 1.57 deg; max xy 0.794 m
+  errors inside 3 sigma (x and y): 98.9 %; finite: True
+  yaw: inside 3 sigma 100.0 %, max |error| 2.68 deg
+  GPS gap 29.0-44.2 s (15.2 s): max xy error 0.099 m, sigma_xy at the end 0.182 m
+  VO gap  58.7-61.7 s (3.0 s): max xy error 0.794 m
+  GPS REJECTED at 53.00 s: d2 = 102.7 > gate 16.27, |r| = 7.43 m
+  GPS REJECTED at 74.40 s: d2 = 16.3 > gate 16.27, |r| = 2.85 m
+  GPS updates: 351, rejected 2, mean d2 of accepted 2.86 (ideal 3)
+  gyro bias estimate at the end: -0.0237 +- 0.0002 rad/s
+  landed (truth) 0.35 m from the route start
+--> grafy: /home/user/Desktop/LRS/Zadania/LRS_Psenak_Valko/results/A2/flight_seed73/a2_trajectory.png, a2_errors.png, a2_filter.png
